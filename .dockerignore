@@ -1,0 +1,8 @@
+.git
+.venv
+artifacts
+inputs
+__pycache__
+.env*
+*.sqlite3
+*.pdf

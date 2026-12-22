@@ -1,0 +1,15 @@
+# Lancer uniquement web et api pour réutiliser Ollama installé sur l’hôte.
+x-host: &host
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  environment:
+    OLLAMA_HOST: http://host.docker.internal:11434
+
+services:
+  prepare:
+    <<: *host
+    depends_on: !reset {}
+  api:
+    <<: *host
+  web:
+    <<: *host

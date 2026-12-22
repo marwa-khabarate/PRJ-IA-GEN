@@ -1,0 +1,113 @@
+name: maintidoc
+
+x-app: &app
+  build: .
+  image: maintidoc-app:local
+  volumes:
+    - artifacts:/app/artifacts
+
+services:
+  ollama:
+    image: ${MAINTIDOC_OLLAMA_IMAGE:-ollama/ollama:0.40.21}
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  prepare:
+    <<: *app
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    volumes:
+      - artifacts:/app/artifacts
+      - type: bind
+        source: ${MAINTIDOC_INPUT_DIR:-./inputs}
+        target: /inputs
+        read_only: true
+    command:
+      - sh
+      - -ec
+      - |
+        python bootstrap_demo.py --pdf /inputs/attention.pdf
+        python -c 'from ollama import Client; c=Client(); installed={m.model for m in c.list().models}; [c.pull(name) for name in ("qwen2.5:1.5b", "qwen3-vl:2b-instruct") if name not in installed]'
+
+  maintenance-mcp:
+    <<: *app
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    environment:
+      MAINTIDOC_MAINTENANCE_HOST: 0.0.0.0
+      MAINTIDOC_RERANKER: ${MAINTIDOC_RERANKER:-baseline}
+    command: ["python", "maintenance_mcp.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8766), 2).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  sav-mcp:
+    <<: *app
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    environment:
+      MAINTIDOC_SAV_HOST: 0.0.0.0
+    command: ["python", "sav_mcp.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  api:
+    <<: *app
+    depends_on:
+      maintenance-mcp:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MAINTIDOC_MAINTENANCE_URL: http://maintenance-mcp:8766/mcp
+    ports:
+      - "127.0.0.1:${MAINTIDOC_API_PORT:-8768}:8768"
+    command: ["python", "-m", "uvicorn", "maintenance_api:app", "--host", "0.0.0.0", "--port", "8768"]
+
+  web:
+    <<: *app
+    depends_on:
+      maintenance-mcp:
+        condition: service_healthy
+      sav-mcp:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MAINTIDOC_MAINTENANCE_URL: http://maintenance-mcp:8766/mcp
+      MAINTIDOC_MCP_URL: http://sav-mcp:8765/mcp
+    ports:
+      - "127.0.0.1:${MAINTIDOC_WEB_PORT:-8502}:8502"
+    command: ["python", "-m", "streamlit", "run", "app.py", "--server.address", "0.0.0.0"]
+
+  telegram:
+    <<: *app
+    profiles: ["telegram"]
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      MAINTIDOC_API_URL: http://api:8768/
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_GROUP: ${TELEGRAM_GROUP:-pompes}
+    command: ["python", "telegram_bot.py"]
+
+volumes:
+  artifacts:
+  ollama:
