@@ -76,6 +76,8 @@ class InputBoundaries(unittest.TestCase):
         with patch("maintenance.request", return_value=response) as mcp, patch("maintenance.ChatOllama") as model:
             answer = ask_maintenance("Que signifie le code E17 sur P100 ?", "jeton-test")
         self.assertEqual(answer["answer"], NO_EVIDENCE)
+        self.assertEqual(answer["status"], "insufficient")
+        self.assertEqual(answer["citations"], [])
         self.assertEqual(answer["sources"], [])
         model.assert_not_called()
         self.assertEqual([call.args[0] for call in mcp.call_args_list], ["interroger_maintenance"])
@@ -121,9 +123,23 @@ class InputBoundaries(unittest.TestCase):
             {"interventions": [], "tickets": []}, {"status": "pending", "draft": {}},
         ]
         with patch("maintenance.request", side_effect=responses) as mcp:
-            ask_maintenance("P100. Quel est son historique ? Prépare un ticket.", "jeton-test")
+            answer = ask_maintenance("P100. Quel est son historique ? Prépare un ticket.", "jeton-test")
+        self.assertEqual(answer["status"], "awaiting_approval")
+        self.assertEqual(answer["trajectory"][-1], "Brouillon en attente d’approbation humaine")
         self.assertEqual([call.args[0] for call in mcp.call_args_list],
                          ["interroger_maintenance", "get_equipment_activity", "prepare_ticket"])
+
+    def test_graph_clarification_stops_before_generation_and_actions(self):
+        with patch("maintenance.request", return_value={"status": "clarification", "message": "Précisez le modèle."}) as mcp, patch(
+            "maintenance.ChatOllama"
+        ) as model:
+            answer = ask_maintenance("E17. Prépare un ticket.", "jeton-test")
+        self.assertEqual(answer["status"], "needs_clarification")
+        self.assertEqual(answer["clarification_question"], "Précisez le modèle.")
+        self.assertEqual(answer["citations"], [])
+        self.assertEqual(answer["trajectory"][-1], "Demande de clarification")
+        mcp.assert_called_once()
+        model.assert_not_called()
 
     def test_legitimate_procedure_stays_available(self):
         self.assertFalse(suspicious("Arrêter le cycle. Consulter la fiche et signaler l’alarme."))
@@ -204,7 +220,12 @@ class LoopbackMCP(unittest.TestCase):
 
     def test_valid_approval_is_idempotent(self):
         p = self.tokens["compresseurs"]
-        draft = prepare_ticket("C200", {"title": "Essai", "description": "Vérification."}, p)["draft"]
+        result = ask_maintenance("C200 E17. Prépare un ticket.", p)
+        self.assertEqual(result["status"], "awaiting_approval")
+        self.assertTrue(result["citations"])
+        self.assertEqual(result["trajectory"][-1], "Brouillon en attente d’approbation humaine")
+        self.assertEqual(request("get_open_tickets", {"equipment_id": "C200"}, p)["tickets"], [])
+        draft = result["ticket_action"]["draft"]
         first, second = approve_ticket(draft, p), approve_ticket(draft, p)
         self.assertEqual(first["ticket"]["ticket_id"], second["ticket"]["ticket_id"])
         self.assertEqual(len(request("get_open_tickets", {"equipment_id": "C200"}, p)["tickets"]), 1)

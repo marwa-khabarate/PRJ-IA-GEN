@@ -72,6 +72,10 @@ if parcours == "Maintenance · Corpus V2":
     if response := st.session_state.get("maintenance_result"):
         st.subheader("Réponse")
         st.text(response["answer"])
+        if trajectory := response.get("trajectory"):
+            with st.expander("Étapes du workflow LangGraph"):
+                for step in trajectory:
+                    st.text(step)
         if sources := response["sources"]:
             st.subheader("Sources")
             for source in sources:

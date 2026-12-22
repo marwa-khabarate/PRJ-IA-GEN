@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from maintenance import PhotoUnavailable, approve_ticket, ask_maintenance, cancel_ticket, maintenance_records
+from maintenance import MaintenanceResponse, PhotoUnavailable, approve_ticket, ask_maintenance, cancel_ticket, maintenance_records
 from maintenance_auth import authenticated_account
 from maintenance_records import TicketDraft
 
@@ -38,7 +38,7 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/maintenance/ask")
+@app.post("/maintenance/ask", response_model=MaintenanceResponse, response_model_exclude_unset=True)
 def ask(payload: Question, authorization: Authorization = None):
     token = credential(authorization)
     photo = None

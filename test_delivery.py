@@ -39,13 +39,15 @@ class ApiTests(unittest.TestCase):
 
     def test_photo_and_ticket_requests_forwarded_verbatim(self):
         headers = {"Authorization": "Bearer demo"}
+        answer = {"status": "insufficient", "answer": "Document introuvable", "sources": [],
+                  "citations": [], "observation": "", "trajectory": [], "uncertainties": ["Document introuvable"]}
         with patch("maintenance_api.authenticated_account"), patch(
-            "maintenance_api.ask_maintenance", return_value={"answer": "Document"}
+            "maintenance_api.ask_maintenance", return_value=answer
         ) as ask, patch("maintenance_api.approve_ticket", return_value={"status": "created"}) as approve:
             response = self.client.post("/maintenance/ask", headers=headers,
                                         json={"question": "P100", "photo_base64": b64encode(b"image").decode()})
             ticket = self.client.post("/maintenance/tickets/approve", headers=headers, json=DRAFT)
-        self.assertEqual(response.json(), {"answer": "Document"})
+        self.assertEqual(response.json(), answer)
         self.assertEqual(ticket.json(), {"status": "created"})
         ask.assert_called_once_with("P100", "demo", b"image")
         approve.assert_called_once_with(DRAFT, "demo")

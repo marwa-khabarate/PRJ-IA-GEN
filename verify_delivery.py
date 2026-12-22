@@ -41,6 +41,9 @@ def verify(api_url, web_url, photo, exercise_ticket):
         def checked_sources(result, document, term):
             assert term in result["answer"].lower(), result["answer"]
             assert {row["document_id"] for row in result["sources"]} == {document}
+            assert result["status"] == "answered"
+            assert {row["element_id"] for row in result["citations"]} == {row["element_id"] for row in result["sources"]}
+            assert "Construction et contrôle des références" in result["trajectory"]
 
         def health():
             client.get("healthz").raise_for_status()
@@ -76,6 +79,7 @@ def verify(api_url, web_url, photo, exercise_ticket):
         def ambiguous():
             result = question("E17", "supervision")
             assert not result["sources"] and "Précisez" in result["answer"]
+            assert result["status"] == "needs_clarification"
 
         measure("Historique autorisé", history)
         measure("Modèle ambigu · clarification", ambiguous)

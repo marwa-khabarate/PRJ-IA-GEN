@@ -5,12 +5,16 @@ import os
 import re
 import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal, TypedDict
 
 from httpx import RequestError
 from langchain_ollama import ChatOllama
+from langgraph.graph import END, START, StateGraph
 from ollama import ResponseError
+from pydantic import BaseModel
 
 
 from maintenance_safety import MODELS, identify, safe_observation, safe_sources, suspicious
@@ -114,16 +118,66 @@ def read_maintenance_photo(photo):
     return safe_observation(observation)
 
 
-def ask_maintenance(question: str, token: str, photo: bytes | None = None):
-    question, token = question.strip(), token.strip()
-    if not token:
-        raise ValueError("Saisissez un jeton de démonstration.")
-    if len(question) > 2000 or not (question or photo):
-        raise ValueError("Saisissez une question de 2 000 caractères maximum ou ajoutez une photo.")
-    observation = read_maintenance_photo(photo) if photo else ""
+class Citation(BaseModel):
+    document_id: str
+    version: str
+    page: int
+    element_id: str
+    type: Literal["text", "figure", "table"]
+
+
+class MaintenanceResponse(BaseModel):
+    status: Literal["answered", "needs_clarification", "insufficient", "awaiting_approval"]
+    answer: str
+    sources: list[dict]
+    citations: list[Citation]
+    observation: str
+    trajectory: list[str]
+    uncertainties: list[str]
+    clarification_question: str | None = None
+    equipment_id: str | None = None
+    question: str | None = None
+    history: list[dict] | None = None
+    tickets: list[dict] | None = None
+    ticket_action: dict | None = None
+
+
+class MaintenanceState(TypedDict, total=False):
+    question: str
+    token: str
+    photo: bytes | None
+    observation: str
+    result: dict
+    response: dict
+    trajectory: list[str]
+
+
+def trace(state, step, **updates):
+    return {**updates, "trajectory": [*state["trajectory"], step]}
+
+
+def analyze(state):
+    observation = read_maintenance_photo(state["photo"]) if state.get("photo") else ""
+    return trace(state, "Analyse de la demande et de la photo", observation=observation)
+
+
+def search(state):
+    question, token, observation = state["question"], state["token"], state["observation"]
     result = request("interroger_maintenance", {"question": question, "observation": observation}, token)
-    if result["status"] == "clarification":
-        return {"answer": result["message"], "sources": [], "observation": observation}
+    return trace(state, "Recherche documentaire autorisée via MCP", result=result)
+
+
+def clarify(state):
+    message = state["result"]["message"]
+    return trace(state, "Demande de clarification", response={
+        "status": "needs_clarification", "answer": message, "sources": [],
+        "observation": state["observation"], "uncertainties": [message],
+        "clarification_question": message,
+    })
+
+
+def answer_question(state):
+    question, observation, result = state["question"], state["observation"], state["result"]
     equipment_id = result["equipment_id"]
     families = identify(question) | identify(observation)
     if len(families) != 1 or equipment_id != MODELS[next(iter(families))]:
@@ -145,10 +199,71 @@ def ask_maintenance(question: str, token: str, photo: bytes | None = None):
             if item["type"] == "figure" and (item["document_id"], item["page"]) in figure_pages:
                 if not any(source["element_id"] == item["element_id"] for source in sources):
                     sources.append(item)
-    response = {"answer": answer, "sources": sources, "observation": observation,
-                "equipment_id": equipment_id, "question": question}
-    response.update(maintenance_records(equipment_id, token, history=bool(HISTORY_REQUEST.search(question)),
-                                        tickets=bool(TICKETS_REQUEST.search(question))))
-    if DRAFT_REQUEST.search(question):
-        response["ticket_action"] = prepare_ticket(equipment_id, draft_content(response, question), token)
-    return response
+    response = {"status": "answered" if sources else "insufficient",
+                "answer": answer, "sources": sources, "observation": observation,
+                "equipment_id": equipment_id, "question": question,
+                "uncertainties": [] if sources else [NO_EVIDENCE]}
+    return trace(state, "Construction et contrôle des références", response=response)
+
+
+def consult_activity(state):
+    response = state["response"]
+    activity = maintenance_records(response["equipment_id"], state["token"],
+                                   history=bool(HISTORY_REQUEST.search(state["question"])),
+                                   tickets=bool(TICKETS_REQUEST.search(state["question"])))
+    return trace(state, "Consultation de l’historique et des tickets via MCP",
+                 response={**response, **activity})
+
+
+def draft_ticket(state):
+    response = state["response"]
+    action = prepare_ticket(response["equipment_id"], draft_content(response, state["question"]), state["token"])
+    if action["status"] == "pending":
+        return trace(state, "Brouillon en attente d’approbation humaine",
+                     response={**response, "status": "awaiting_approval", "ticket_action": action})
+    return trace(state, "Brouillon non disponible", response={**response, "ticket_action": action})
+
+
+def after_answer(state):
+    question = state["question"]
+    if HISTORY_REQUEST.search(question) or TICKETS_REQUEST.search(question):
+        return "activity"
+    return "draft" if DRAFT_REQUEST.search(question) else END
+
+
+@lru_cache(maxsize=1)
+def maintenance_workflow():
+    graph = StateGraph(MaintenanceState)
+    graph.add_node("analyze", analyze)
+    graph.add_node("search", search)
+    graph.add_node("clarify", clarify)
+    graph.add_node("answer", answer_question)
+    graph.add_node("activity", consult_activity)
+    graph.add_node("draft", draft_ticket)
+    graph.add_edge(START, "analyze")
+    graph.add_edge("analyze", "search")
+    graph.add_conditional_edges("search", lambda state: state["result"]["status"] == "clarification",
+                                {True: "clarify", False: "answer"})
+    graph.add_edge("clarify", END)
+    graph.add_conditional_edges("answer", after_answer, ["activity", "draft", END])
+    graph.add_conditional_edges("activity", lambda state: bool(DRAFT_REQUEST.search(state["question"])),
+                                {True: "draft", False: END})
+    graph.add_edge("draft", END)
+    return graph.compile()
+
+
+def ask_maintenance(question: str, token: str, photo: bytes | None = None):
+    question, token = question.strip(), token.strip()
+    if not token:
+        raise ValueError("Saisissez un jeton de démonstration.")
+    if len(question) > 2000 or not (question or photo):
+        raise ValueError("Saisissez une question de 2 000 caractères maximum ou ajoutez une photo.")
+    state = maintenance_workflow().invoke(
+        {"question": question, "token": token, "photo": photo, "trajectory": []},
+        config={"recursion_limit": 10},
+    )
+    response = state["response"]
+    return MaintenanceResponse(
+        **response, citations=[Citation.model_validate(source) for source in response["sources"]],
+        trajectory=state["trajectory"],
+    ).model_dump(exclude_unset=True)

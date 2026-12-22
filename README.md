@@ -107,6 +107,10 @@ Pour tester la création, demander « P100 affiche encore E17. Prépare un ticke
 
 Les interventions sont fictives et les brouillons et tickets sont conservés localement dans `artifacts/maintenance/tickets.sqlite3`. Le serveur MCP contrôle les droits sur chaque appel. Le brouillon est lié au compte de démonstration et à l’équipement. La variable `MAINTIDOC_TICKETS_DB` permet d’utiliser un registre distinct pour les essais.
 
+Le parcours Maintenance utilise un graphe LangGraph à transitions conditionnelles. La réponse passe par l’analyse, la recherche documentaire autorisée et le contrôle des références. Une demande de clarification termine le graphe avant la génération ou les actions. L’historique et le brouillon sont des étapes facultatives. Le graphe termine après la préparation du brouillon, puis l’utilisateur peut approuver son contenu exact via MCP, même après un redémarrage de l’interface.
+
+Dans Streamlit, ouvrir **Étapes du workflow LangGraph** sous la réponse. L’API valide également sa réponse avec Pydantic et documente les champs `status`, `citations`, `uncertainties` et `trajectory` dans OpenAPI. Les champs de réponse et les sources utilisés par les clients existants sont conservés.
+
 ### Évaluation et adaptation du reranker
 
 Après avoir généré le corpus avec `maintenance_demo.py`, lancer l’évaluation :
@@ -194,10 +198,23 @@ Telegram est un profil facultatif pour un chat privé. Dans le terminal, défini
 ```powershell
 .\.venv\Scripts\python.exe -m unittest -v test_maintenance_security test_delivery
 .\.venv\Scripts\python.exe verify_delivery.py --report artifacts/maintenance/recette-windows.json
+.\.venv\Scripts\python.exe benchmark_delivery.py
 docker compose exec api python verify_delivery.py --web http://web:8502 --photo --report artifacts/maintenance/recette-docker.json
 ```
 
 La recette API est en lecture seule par défaut. L’option `--exercise-ticket` crée un ticket fictif et permet de vérifier l’idempotence dans une pile d’essai. Les tests Telegram simulent les échanges avec l’API du bot. Les mesures sur des photos synthétiques ne se généralisent pas aux photos réelles ou aux requêtes qui demandent une génération par le modèle.
+
+Le benchmark mesure vingt demandes simples sur les deux équipements (douze questions textuelles et huit avec capture), avec contrôle de la cause attendue et de la référence au manuel. Le rapport `artifacts/maintenance/evaluation/latence-e17.json` rassemble les résultats individuels, la médiane, le p95 et les dépassements de 60 secondes. Ce jeu cible l’alarme E17 du corpus fictif.
+
+Résultats observés sous Windows, après la recette de démarrage.
+
+| Modalité | Cas réussis | Médiane | p95 |
+| --- | ---: | ---: | ---: |
+| Texte | 12/12 | 0,820 s | 0,913 s |
+| Photo | 8/8 | 1,821 s | 1,949 s |
+| Ensemble | 20/20 | 0,901 s | 1,902 s |
+
+Ces mesures correspondent aux captures et procédures synthétiques E17 avec l’index déjà chargé. Le seuil de 30 secondes du cahier des charges est atteint sur cet échantillon. Le jeu complet d’environ 150 scénarios, les questions nécessitant une génération par le modèle et la validation terrain restent à évaluer.
 
 Pour conserver les trois essais du reranker dans un registre MLflow local, utiliser un environnement distinct :
 
