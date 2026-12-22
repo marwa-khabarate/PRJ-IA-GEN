@@ -82,8 +82,9 @@ class MultilingualEncoder:
 
 
 class ClipEncoder:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, labels=None):
         self.directory = directory
+        self.labels = LABELS if labels is None else labels
 
     def prepare(self):
         prepare_model(self.directory, REPO, REVISION, FILES)
@@ -110,7 +111,7 @@ class ClipEncoder:
 
     @cached_property
     def label_vectors(self):
-        return self.encode_text(list(LABELS))
+        return self.encode_text(list(self.labels))
 
     def encode_text(self, texts):
         tokens = self.tokenizer.encode_batch(texts)
@@ -131,4 +132,4 @@ class ClipEncoder:
     def describe(self, embedding):
         scores = self.label_vectors @ embedding
         best = int(np.argmax(scores))
-        return list(LABELS.values())[best]
+        return list(self.labels.values())[best]

@@ -69,7 +69,7 @@ def abstract_excerpt(text):
 
 
 class CorpusIndex:
-    def __init__(self, manifest=MANIFEST):
+    def __init__(self, manifest=MANIFEST, *, clip_labels=None):
         self.manifest = Path(manifest).resolve()
         self.embedding_model = os.environ.get("MAINTIDOC_EMBED_MODEL", MultilingualEncoder.name)
         self.ollama_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
@@ -82,10 +82,12 @@ class CorpusIndex:
             raise ValueError("Le manifeste ne contient aucun élément à indexer.")
         text_revision = MultilingualEncoder.revision if self.multilingual else self.embedding_model
         config = f"index-v2\n{text_revision}\n{REVISION}".encode()
+        if clip_labels is not None:
+            config += json.dumps(clip_labels, ensure_ascii=False).encode()
         index_key = sha256(raw + config).hexdigest()[:20]
         self.directory = self.manifest.parent / "chroma" / index_key
         self.manifest_path = self.directory / "ready.json"
-        self.clip = ClipEncoder(MODELS / "clip")
+        self.clip = ClipEncoder(MODELS / "clip", clip_labels)
 
     @property
     def document_name(self):
