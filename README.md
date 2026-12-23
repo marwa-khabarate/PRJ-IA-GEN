@@ -4,6 +4,76 @@ MaintiDoc réunit trois démonstrations dans Streamlit. Le parcours PDF illustre
 
 [Démarrer MaintiDoc et préparer la soutenance](#livraison-et-soutenance)
 
+[Architecture, diagrammes Mermaid et tableau d'avancement](ARCHITECTURE.md)
+
+[Questions-réponses de soutenance](SOUTENANCE.md)
+
+## Aperçu de la démonstration Windows
+
+La bibliothèque affiche les 15 documents de la famille autorisée pour le compte de démonstration.
+
+![Bibliothèque technique filtrée par droits d’accès](docs/screenshots/bibliotheque.png)
+
+La page d’évaluation compare les méthodes de classement. Les scores de la première expérience et ceux de LoRA proviennent de jeux distincts. Chaque comparaison se lit dans son propre tableau.
+
+![Comparaison des méthodes de classement et section LoRA](docs/screenshots/evaluation.png)
+
+## Fonctionnalités complémentaires
+
+- La **Bibliothèque technique** filtre les 30 PDF par équipement et identifiant. Elle vérifie le jeton via MCP avant de lister ou d’ouvrir un PDF original. Elle recherche aussi des figures similaires par CLIP dans l’index autorisé et affiche les événements d’audit.
+- Dans **PDF · Partie I**, il est possible d’importer un PDF pédagogique non chiffré de 20 Mo et 100 pages maximum. Les documents sont conservés sous une empreinte SHA-256. Les pages scannées bénéficient de l’OCR local et les figures peuvent être retrouvées à partir d’une image.
+- Dans **Évaluation et annotations**, les graphiques du reranker et les mesures de latence sont visibles. Le compte supervision peut relire les notes 0 à 3 et exporter les paires JSONL, avec distinction des notes automatiques et humaines.
+
+Les descriptions visuelles du VLM peuvent enrichir un manifeste sur demande.
+
+```powershell
+.\.venv\Scripts\python.exe describe_figures.py --manifest artifacts/elements.jsonl --limit 1
+```
+
+Le script indexe les descriptions générées et les associe aux figures et au prompt versionné. Les deux captures du corpus ont été analysées avec Qwen Vision. Lorsque le VLM propose une interprétation incertaine des codes d’une capture, les identifiants confirmés par OCR servent de description indexée, et la sortie brute du VLM est conservée dans le manifeste local. Les descriptions automatiques servent à la recherche et ne constituent à elles seules aucune preuve de diagnostic.
+
+### Profil PostgreSQL et PGVector
+
+Le profil Windows utilise ChromaDB par défaut. PGVector a également été testé avec les deux index de maintenance et l’encodeur MiniLM.
+
+```powershell
+uv pip install --python .venv/Scripts/python.exe -r requirements-pgvector.txt
+$env:MAINTIDOC_POSTGRES_PASSWORD = Read-Host 'Mot de passe PostgreSQL'
+docker compose -f compose.pgvector.yaml up -d --wait
+$env:MAINTIDOC_VECTOR_BACKEND = 'pgvector'
+$env:MAINTIDOC_PGVECTOR_DSN = "postgresql://maintidoc:$([uri]::EscapeDataString($env:MAINTIDOC_POSTGRES_PASSWORD))@127.0.0.1:55432/maintidoc"
+.\start-maintidoc.ps1
+```
+
+Le profil doit être sélectionné avant de lancer les services. Arrêter d’abord les processus MaintiDoc existants si besoin. La base utilise un volume PostgreSQL distinct, et les index PGVector sont identifiés par le manifeste et le modèle.
+
+Pour sélectionner BGE-M3, définir `MAINTIDOC_EMBED_MODEL=bge-m3:567m` avant le lancement. Le modèle Ollama a été testé sur les deux familles avec ChromaDB et des vecteurs de 1 024 dimensions. Les essais combinant BGE-M3 et PGVector dans la pile Docker restent à effectuer.
+
+### Préparation du fine-tuning LoRA
+
+```powershell
+.\.venv\Scripts\python.exe annotation_review.py
+.\.venv\Scripts\python.exe train_lora.py --prepare-only --allow-synthetic
+```
+
+L’export contient 1 300 paires annotées automatiquement sur le corpus fictif, dont 1 080 d’entraînement, 16 de validation et 204 de test. La relecture humaine s’effectue dans Streamlit. Pour entraîner le reranker d'origine avec PEFT, utiliser un environnement Python 3.12 distinct.
+
+```powershell
+uv venv --python 3.12 artifacts/lora-venv
+uv pip install --python artifacts/lora-venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+uv pip install --python artifacts/lora-venv/Scripts/python.exe transformers==4.53.3 peft==0.16.0
+.\artifacts\lora-venv\Scripts\python.exe train_lora.py
+```
+
+Le script utilise les notes humaines par défaut. L’option `--allow-synthetic` autorise une expérience exploratoire avec les notes automatiques. Une époque d’entraînement sur CPU a été exécutée avec 1 080 paires d’entraînement, 16 de validation et 204 de test. L’adaptateur LoRA et les métriques sont sauvegardés dans `artifacts/maintenance/evaluation/lora/`. Le téléchargement des poids et l’inférence utilisent le cache `HF_HOME` sous `artifacts/lora-hf`.
+
+| Mode | Recall@5 | nDCG@5 | MRR@10 |
+| --- | ---: | ---: | ---: |
+| Reranker PyTorch préentraîné | 1,000 | 0,831 | 0,772 |
+| Reranker avec LoRA | 1,000 | 0,873 | 0,828 |
+
+Ces mesures sont obtenues sur le même jeu de test de paires annotées automatiquement, sans chevauchement documentaire avec l’entraînement. Les validations humaines restent à compléter. Pour sélectionner l’adaptateur dans le serveur MCP, définir `MAINTIDOC_RERANKER=lora` avant le démarrage. L’inférence utilise l’environnement `artifacts/lora-venv`. Les trois modes historiques restent disponibles.
+
 ## Partie I · RAG multimodal
 
 Ce prototype interroge un PDF contenant du texte, des figures et des tableaux. Il fournit une réponse avec des références et permet d’ouvrir les éléments utilisés. Le document de démonstration est *Attention Is All You Need*.
@@ -199,6 +269,7 @@ Telegram est un profil facultatif pour un chat privé. Dans le terminal, défini
 .\.venv\Scripts\python.exe -m unittest -v test_maintenance_security test_delivery
 .\.venv\Scripts\python.exe verify_delivery.py --report artifacts/maintenance/recette-windows.json
 .\.venv\Scripts\python.exe benchmark_delivery.py
+.\.venv\Scripts\python.exe evaluate_v2.py
 docker compose exec api python verify_delivery.py --web http://web:8502 --photo --report artifacts/maintenance/recette-docker.json
 ```
 
@@ -214,7 +285,23 @@ Résultats observés sous Windows, après la recette de démarrage.
 | Photo | 8/8 | 1,821 s | 1,949 s |
 | Ensemble | 20/20 | 0,901 s | 1,902 s |
 
-Ces mesures correspondent aux captures et procédures synthétiques E17 avec l’index déjà chargé. Le seuil de 30 secondes du cahier des charges est atteint sur cet échantillon. Le jeu complet d’environ 150 scénarios, les questions nécessitant une génération par le modèle et la validation terrain restent à évaluer.
+Ces mesures correspondent aux captures et procédures synthétiques E17 avec l’index déjà chargé. Le seuil de 30 secondes du cahier des charges est atteint sur cet échantillon.
+
+La recette V2 de 150 scénarios utilise un registre temporaire et un serveur MCP isolé. Elle comprend des questions textuelles (dont des réponses générées par Qwen), des photos transformées, des consultations, des cas d’incertitude, des contrôles d’accès et d’approbation, ainsi que des injections. Les injections documentaires utilisent un filtre local sur des sources altérées pour cet essai.
+
+| Catégorie | Réussites | p95 |
+| --- | ---: | ---: |
+| Texte | 36/40 | 11,427 s |
+| Photo | 30/30 | 1,500 s |
+| MCP | 20/20 | 0,915 s |
+| Incertitude | 20/20 | 0,512 s |
+| Accès et validation humaine | 20/20 | 12,424 s |
+| Injection | 20/20 | 2,437 s |
+| Total | 146/150 | |
+
+Les quatre échecs concernent des réponses textuelles où les mots-clés attendus sont absents. Le rapport complet se trouve dans `artifacts/maintenance/evaluation/recette-v2.json`. L’évaluation automatique est fondée sur des faits et documents attendus. Une évaluation sémantique humaine et les essais sur des équipements réels restent à mener.
+
+Après révision du prompt et ajout de la recherche par verbe d’action et contexte, les quatre questions ont réussi un second contrôle via l’API Windows. Les cas V2-016 et V2-091 citent les fiches d’escalade P100-07 et C200-07. Les cas V2-019 et V2-094 citent les fiches d’inspection P100-10 et C200-10. Le fichier local `artifacts/maintenance/evaluation/recontrole-texte.json` contient les réponses. Ce contrôle ciblé conserve le résultat de la campagne initiale. Pour refaire la campagne entière, exécuter `python evaluate_v2.py` dans l’environnement du projet.
 
 Pour conserver les trois essais du reranker dans un registre MLflow local, utiliser un environnement distinct :
 
@@ -222,6 +309,7 @@ Pour conserver les trois essais du reranker dans un registre MLflow local, utili
 uv venv --python 3.12 artifacts/tracking-venv
 uv pip install --python artifacts/tracking-venv/Scripts/python.exe mlflow-skinny==3.18.1 "sqlalchemy>=2,<3" "alembic>=1.14,<2"
 .\artifacts\tracking-venv\Scripts\python.exe export_tracking.py
+.\artifacts\tracking-venv\Scripts\python.exe export_tracking.py --latest
 ```
 
-Le registre `artifacts/maintenance/evaluation/mlflow.sqlite3` contient les paramètres et métriques de chaque mode. Les fichiers associés sont dans `mlflow-artifacts`. Le rapport présente un pilote sur données fictives. Les essais avec des techniciens, la cible complète du jeu d’évaluation V2 et la mesure de latence au percentile 95 restent nécessaires pour qualifier un usage réel.
+Le registre `artifacts/maintenance/evaluation/mlflow.sqlite3` contient les paramètres et métriques des expériences, dont la recette V2 et LoRA. Les fichiers associés sont dans `mlflow-artifacts`. Les mesures de latence ci-dessus portent sur des données fictives. Une qualification en atelier nécessite des manuels autorisés, des photos réelles et une validation par les techniciens.
