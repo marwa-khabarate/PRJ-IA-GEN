@@ -18,6 +18,21 @@ from maintenance_demo import DEMO
 
 
 class LibraryTests(unittest.TestCase):
+    def test_procedure_matches_action_and_context(self):
+        from maintenance_retrieval import action_passage, candidates_for
+        from unittest.mock import Mock
+        text = "Transmettre le code et la photo au responsable."
+        row = dict(element_id="1", type="text", text="Escalade\n" + text)
+        other = dict(element_id="2", type="text", text="Noter le code au journal.")
+        index = Mock(records={"1": row, "2": other})
+        index.search.return_value = [other, row]
+        query = "Que transmettre au responsable quand P100 signale une alarme ?"
+        self.assertEqual(candidates_for(index, query), [row, other])
+        self.assertEqual(action_passage(query, row), text)
+        self.assertIsNone(action_passage("Que transmettre au fabricant ?", row))
+        self.assertIsNone(action_passage(query + " E99", row))
+        self.assertIsNone(action_passage(query, dict(row, type="figure")))
+
     def test_import_pdf_and_provenance(self):
         with TemporaryDirectory() as directory, pymupdf.open() as pdf:
             pdf.new_page().insert_text((40, 60), "Maintenance test : controle du filtre.")

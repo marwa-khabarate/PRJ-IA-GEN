@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from prompt_config import load_prompt, prompt_revisions
 from ocr import larger_ocr_image, local_ocr
 from maintenance_safety import MODELS, identify, safe_observation, safe_sources, suspicious
+from maintenance_retrieval import action_passage
 from rag import NO_EVIDENCE, generate
 from sav import call_mcp, documented_procedures, observe_image, prepare_image
 
@@ -188,6 +189,10 @@ def answer_question(state):
     evidence = safe_sources(result["sources"], equipment_id)
     codes = re.findall(r"\bE\d{2,4}\b", question.upper()) or re.findall(r"\bE\d{2,4}\b", observation.upper())
     direct = documented_procedures(evidence, list(dict.fromkeys(codes)))
+    if direct is None and not codes and not observation and question.count("?") <= 1:
+        matches = [(line, [row]) for row in evidence if (line := action_passage(question, row))]
+        if len(matches) == 1:
+            direct = matches[0]
     if direct is None and evidence:
         model = ChatOllama(model=os.environ.get("MAINTIDOC_CHAT_MODEL", "qwen2.5:1.5b"),
                            base_url=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
