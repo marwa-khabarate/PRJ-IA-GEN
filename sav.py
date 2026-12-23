@@ -77,6 +77,8 @@ async def call_mcp(url: str, name: str, arguments: dict, token: str | None = Non
                     raise ValueError("Accès refusé.")
                 if "Source indisponible" in item.text:
                     raise ValueError("Source indisponible.")
+                if "Document indisponible" in item.text:
+                    raise ValueError("Document indisponible.")
         raise RuntimeError("Le serveur MCP n’a pas renvoyé de résultat exploitable.")
     return result.structuredContent
 
@@ -194,9 +196,9 @@ def build_workflow(model, observe, mcp_url):
     return graph.compile()
 
 
-def observe_image(image: bytes, instruction: str) -> str:
+def observe_image(image: bytes, instruction: str, *, timeout=180) -> str:
     ollama_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-    reply = Client(host=ollama_url, timeout=180).chat(
+    reply = Client(host=ollama_url, timeout=timeout).chat(
         model=os.environ.get("MAINTIDOC_VISION_MODEL", "qwen3-vl:2b-instruct"),
         messages=[{"role": "user", "images": [image], "content": instruction}],
         options={"temperature": 0, "num_predict": 100},

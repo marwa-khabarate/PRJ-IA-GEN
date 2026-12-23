@@ -1,0 +1,31 @@
+# Combine avec compose.yaml et compose.pgvector.yaml.
+x-vector-env: &vector-env
+  MAINTIDOC_VECTOR_BACKEND: pgvector
+  MAINTIDOC_PGVECTOR_DSN: ${MAINTIDOC_PGVECTOR_DSN:?Define the internal PostgreSQL DSN}
+  MAINTIDOC_EMBED_MODEL: ${MAINTIDOC_EMBED_MODEL:-minilm-multilingual}
+
+services:
+  prepare:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *vector-env
+    command:
+      - sh
+      - -ec
+      - |
+        python -c 'import os; from ollama import Client; c=Client(); installed={m.model for m in c.list().models}; models=["qwen2.5:1.5b","qwen3-vl:2b-instruct"]; name=os.environ["MAINTIDOC_EMBED_MODEL"]; models += [name] if name!="minilm-multilingual" else []; [c.pull(model) for model in models if model not in installed]'
+        python bootstrap_demo.py --pdf /inputs/attention.pdf
+  maintenance-mcp:
+    environment:
+      <<: *vector-env
+  sav-mcp:
+    environment:
+      <<: *vector-env
+  api:
+    environment:
+      <<: *vector-env
+  web:
+    environment:
+      <<: *vector-env

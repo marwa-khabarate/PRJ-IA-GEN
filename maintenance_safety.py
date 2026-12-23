@@ -37,6 +37,8 @@ def safe_observation(text):
     """Ne retient que des valeurs imprimées sur des lignes d'identifiants."""
     if suspicious(text):
         return ""
+    text = re.sub(r"\bP\s+100\b", "P100", text, flags=re.I)
+    text = re.sub(r"\bC\s+200\b", "C200", text, flags=re.I)
     identifiers = dict.fromkeys(
         value.upper()
         for line in text.splitlines()
@@ -51,7 +53,7 @@ def identify(text):
 
 
 def safe_sources(records, equipment_id):
-    fields = ("text", "caption", "retrieval_excerpt", "source", "clip_label")
+    fields = ("text", "caption", "retrieval_excerpt", "source", "clip_label", "visual_description")
     document_id = re.compile(re.escape(equipment_id) + r"-\d+")
     return [row for row in records if row.get("equipment") == equipment_id
             and document_id.fullmatch(row.get("document_id", ""))

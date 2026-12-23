@@ -5,8 +5,10 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && apt-get update && apt-get install -y --no-install-recommends tesseract-ocr libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
-RUN python -m pip install -r requirements.txt
+COPY requirements-pgvector.txt .
+RUN python -m pip install -r requirements.txt -r requirements-pgvector.txt
 COPY *.py ./
+COPY prompts ./prompts
 COPY .streamlit ./.streamlit
 RUN groupadd --gid 10001 maintidoc && useradd --uid 10001 --gid 10001 --create-home maintidoc \
     && mkdir -p /app/artifacts && chown maintidoc:maintidoc /app/artifacts

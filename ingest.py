@@ -14,6 +14,7 @@ from llama_index.core import Document
 from llama_index.core.node_parser import TokenTextSplitter
 from llama_index.core.readers.base import BaseReader
 from llama_index.core.schema import TextNode
+from ocr import local_ocr
 
 
 CAPTION = re.compile(r"^(Figure|Fig\.?|Table|Tableau)\s+(\d+)\s*[:.\-]", re.IGNORECASE)
@@ -140,6 +141,11 @@ class MultimodalPDFReader(BaseReader):
         results = []
         if text:
             results.append(Document(text=text, metadata={**metadata, "type": "text"}))
+        elif not blocks:
+            scale = min(2, 1600 / max(page.rect.width, page.rect.height))
+            raster = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("jpeg")
+            if recognized := local_ocr(raster).strip():
+                results.append(Document(text=recognized, metadata={**metadata, "type": "text", "ocr": True}))
 
         for index, (box, caption) in enumerate(figures, 1):
             details = self.render_element(page, box, asset_dir, metadata, "figure", index, caption)
@@ -173,7 +179,8 @@ class MultimodalPDFReader(BaseReader):
     def render_element(page, box, asset_dir, metadata, kind, index, caption):
         element_id = f"{metadata['document_id']}-p{metadata['page']:03d}-{kind}-{index}"
         image = asset_dir / f"{element_id}.png"
-        page.get_pixmap(matrix=pymupdf.Matrix(2, 2), clip=box, alpha=False).save(image)
+        scale = min(2, 1800 / max(box.width, box.height))
+        page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=box, alpha=False).save(image)
         return {
             **metadata,
             "type": kind,
@@ -185,7 +192,8 @@ class MultimodalPDFReader(BaseReader):
 
 
 def ingest(source: Path, output: Path):
-    fingerprint = sha256(source.read_bytes()).hexdigest()[:16]
+    digest = sha256(source.read_bytes()).hexdigest()
+    fingerprint = digest[:16]
     asset_dir = output.parent / "images" / fingerprint
     asset_dir.mkdir(parents=True, exist_ok=True)
     documents = MultimodalPDFReader().load_data(source, asset_dir, fingerprint)
@@ -202,7 +210,7 @@ def ingest(source: Path, output: Path):
         else:
             nodes = [TextNode(text=document.text)]
         for index, node in enumerate(nodes, 1):
-            record = {**details, "text": node.text}
+            record = {**details, "text": node.text, "sha256": digest, "provenance": source.name}
             if record["type"] == "text":
                 record["element_id"] = f"{fingerprint}-p{record['page']:03d}-text-{index}"
             else:
@@ -210,12 +218,36 @@ def ingest(source: Path, output: Path):
             records.append(record)
 
     if not records:
-        raise ValueError("Aucun contenu exploitable. Ce lecteur ne fait pas d’OCR.")
+        raise ValueError("Aucun contenu exploitable dans le PDF.")
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as temporary:
         for record in records:
             temporary.write(json.dumps(record, ensure_ascii=False) + "\n")
     Path(temporary.name).replace(output)
     return Counter(record["type"] for record in records)
+
+
+def enrich_pdf_metadata(manifest: Path, sources):
+    """Complète les anciens manifestes à partir des PDF originaux vérifiables."""
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
+    fingerprints = {}
+    for path in sources:
+        if path.is_file():
+            digest = sha256(path.read_bytes()).hexdigest()
+            fingerprints[digest[:16]] = (digest, path.name)
+    changed = False
+    for row in rows:
+        if row.get("sha256"):
+            continue
+        prefix = row["element_id"].split("-p", 1)[0]
+        if source := fingerprints.get(prefix):
+            row["sha256"], row["provenance"] = source
+            changed = True
+    if changed:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False) as temporary:
+            for row in rows:
+                temporary.write(json.dumps(row, ensure_ascii=False) + "\n")
+        Path(temporary.name).replace(manifest)
+    return changed
 
 
 def main():

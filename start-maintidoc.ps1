@@ -45,7 +45,11 @@ if (-not (Get-NetTCPConnection -State Listen -LocalPort 11434 -ErrorAction Silen
 }
 $models = ollama list
 if ($LASTEXITCODE -ne 0) { throw 'Connexion à Ollama impossible.' }
-foreach ($model in @('qwen2.5:1.5b', 'qwen3-vl:2b-instruct')) {
+$requiredModels = @('qwen2.5:1.5b', 'qwen3-vl:2b-instruct')
+if ($env:MAINTIDOC_EMBED_MODEL -and $env:MAINTIDOC_EMBED_MODEL -ne 'minilm-multilingual') {
+    $requiredModels += $env:MAINTIDOC_EMBED_MODEL
+}
+foreach ($model in $requiredModels) {
     if (-not ($models | Select-String -SimpleMatch $model)) {
         ollama pull $model
         if ($LASTEXITCODE -ne 0) { throw "Téléchargement impossible pour $model." }

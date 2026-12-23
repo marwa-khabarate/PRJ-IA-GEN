@@ -1,6 +1,7 @@
 """Interface Streamlit des parcours documentaires, SAV et maintenance."""
 
-from base64 import b64decode
+from base64 import b64decode, b64encode
+from io import BytesIO
 
 import pandas as pd
 import streamlit as st
@@ -9,12 +10,12 @@ from rag import ask
 from retrieval import CorpusIndex, MANIFEST, source_title
 
 
-st.set_page_config(page_title="MaintiDoc · RAG multimodal", page_icon="📄", layout="centered")
+st.set_page_config(page_title="MaintiDoc · Maintenance industrielle", layout="wide")
 
 
 @st.cache_resource(show_spinner=False)
-def load_index():
-    return CorpusIndex().open()
+def load_index(manifest=MANIFEST):
+    return CorpusIndex(manifest).open()
 
 
 def show_source(index, record):
@@ -24,25 +25,108 @@ def show_source(index, record):
     with st.expander(heading, expanded=record["type"] != "text"):
         st.caption(record["source"])
         if record.get("caption"):
-            st.write(record["caption"])
+            st.text(record["caption"])
         if "asset" in record:
             st.image(str(index.asset(record)), width="stretch")
         if record["type"] == "text":
             st.text(record["text"])
         elif record["type"] == "figure" and record.get("clip_label"):
             st.caption(f"Étiquette CLIP · {record['clip_label']}")
+            if description := record.get("visual_description"):
+                st.text(f"Description automatique · {description}")
         elif record["type"] == "table":
             header, *rows = record["rows"]
             columns = [f"{name or 'Colonne'} ({i + 1})" for i, name in enumerate(header)]
             st.dataframe(pd.DataFrame(rows, columns=columns), hide_index=True, width="stretch")
 
 
+st.sidebar.title("MaintiDoc")
+st.sidebar.caption("Maintenance industrielle")
 st.title("MaintiDoc")
-parcours = st.sidebar.radio("Parcours", ("PDF · Partie I", "SAV · Activité MCP", "Maintenance · Corpus V2"),
-                            index=0 if MANIFEST.is_file() else 2)
+parcours = st.sidebar.radio("Navigation", ("PDF · Partie I", "SAV · Activité MCP", "Maintenance · Corpus V2",
+                            "Bibliothèque technique", "Évaluation et annotations"),
+                            index=2)
+
+if parcours == "Bibliothèque technique":
+    from maintenance import request
+
+    st.header("Bibliothèque technique")
+    token = st.text_input("Jeton de démonstration", type="password", key="library-token", max_chars=100)
+    if not token.strip():
+        st.info("Identifiez-vous pour consulter les manuels de votre groupe.")
+        st.stop()
+    try:
+        documents = request("lister_documents", {}, token.strip())["documents"]
+    except ValueError as error:
+        st.warning(str(error))
+        st.stop()
+    except Exception:
+        st.error("Le serveur MCP Maintenance est indisponible.")
+        st.stop()
+    filter_column, search_column = st.columns([1, 2])
+    equipment = filter_column.selectbox("Équipement", ["Tous", *sorted({row["equipment"] for row in documents})])
+    query = search_column.text_input("Rechercher un identifiant ou un nom de PDF")
+    filtered = [row for row in documents if (equipment == "Tous" or row["equipment"] == equipment)
+                and query.casefold() in f"{row['document_id']} {row['source']}".casefold()]
+    st.caption(f"{len(filtered)} document(s) accessible(s)")
+    if filtered:
+        table = pd.DataFrame(filtered)[["document_id", "equipment", "version", "source", "provenance"]]
+        st.dataframe(table.rename(columns={"document_id": "Document", "equipment": "Équipement",
+                                           "version": "Version", "source": "Fichier", "provenance": "Provenance"}),
+                     hide_index=True, width="stretch")
+        document = st.selectbox("Document à consulter", [row["document_id"] for row in filtered])
+        selected = next(row for row in filtered if row["document_id"] == document)
+        with st.expander("Intégrité du document"):
+            st.text(f"SHA-256 : {selected['sha256']}")
+        if st.button("Ouvrir le PDF original"):
+            try:
+                result = request("ouvrir_document", {"document_id": document}, token.strip())
+                st.download_button("Télécharger le PDF", b64decode(result["pdf_base64"]),
+                                   f"{document}.pdf", "application/pdf", on_click="ignore")
+            except ValueError as error:
+                st.warning(str(error))
+            except Exception:
+                st.error("Le PDF est indisponible.")
+    else:
+        st.info("Aucun document ne correspond aux filtres.")
+    st.subheader("Rechercher des figures similaires")
+    if documents:
+        model = st.selectbox("Équipement de la recherche visuelle", sorted({r["equipment"] for r in documents}))
+        photo = st.file_uploader("Image de référence", type=["png", "jpg", "jpeg", "webp"], key="library-photo")
+        if st.button("Comparer les images", disabled=photo is None):
+            try:
+                if photo.size > 8 * 1024 * 1024:
+                    raise ValueError("Ajoutez une image de 8 Mo maximum.")
+                found = request("rechercher_figures_maintenance", {"equipment_id": model,
+                                "photo_base64": b64encode(photo.getvalue()).decode()}, token.strip())["sources"]
+                if not found:
+                    st.info("Aucune figure correspondante dans cet équipement.")
+                for item in found:
+                    opened = request("ouvrir_source_maintenance", {"element_id": item["element_id"]}, token.strip())
+                    st.text(f"{item['document_id']} · page {item['page']}")
+                    if image := opened.get("png_base64"):
+                        st.image(b64decode(image), width=400)
+            except (ValueError, RuntimeError) as error:
+                st.warning(str(error))
+            except Exception:
+                st.error("La recherche visuelle a échoué.")
+    if st.button("Consulter le journal d’audit"):
+        try:
+            events = request("consulter_audit", {}, token.strip())["events"]
+            st.dataframe(events, hide_index=True, width="stretch")
+        except ValueError as error:
+            st.warning(str(error))
+        except Exception:
+            st.error("Le journal d’audit est indisponible.")
+    st.stop()
+
+if parcours == "Évaluation et annotations":
+    from evaluation_ui import show_evaluation
+    show_evaluation()
+    st.stop()
 
 if parcours == "Maintenance · Corpus V2":
-    from maintenance import (PhotoUnavailable, approve_ticket, ask_maintenance, cancel_ticket, draft_content,
+    from maintenance import (MaintenanceTimeout, PhotoUnavailable, approve_ticket, ask_maintenance, cancel_ticket, draft_content,
                              maintenance_records, prepare_ticket, request)
     from maintenance_auth import authenticated_account
     from maintenance_demo import DEMO
@@ -65,7 +149,7 @@ if parcours == "Maintenance · Corpus V2":
                 authenticated_account(f"Bearer {token.strip()}")
             with st.spinner("Identification et recherche dans les documents autorisés…"):
                 st.session_state.maintenance_result = ask_maintenance(question, token, photo.getvalue() if photo else None)
-        except (ValueError, PhotoUnavailable) as error:
+        except (ValueError, PhotoUnavailable, MaintenanceTimeout) as error:
             st.warning(str(error))
         except Exception:
             st.error("La recherche a échoué. Vérifiez le serveur MCP Maintenance et Ollama.")
@@ -103,6 +187,8 @@ if parcours == "Maintenance · Corpus V2":
                 st.markdown("**Interventions passées**")
                 for item in response["history"]:
                     st.text(f"{item['date']} · {item['intervention']}")
+                    if technician := item.get("technician"):
+                        st.caption(technician)
                 if not response["history"]:
                     st.write("Aucune intervention enregistrée.")
             if "tickets" in response:
@@ -154,9 +240,11 @@ if parcours == "Maintenance · Corpus V2":
 
 if parcours == "SAV · Activité MCP":
     from sav import ask_sav
-    from sav_demo import DEMO, sav_index
+    from sav_demo import DEMO, MANUAL, sav_index
 
     st.caption("Dépannage et garantie · Démonstration sur matériel fictif")
+    if MANUAL.is_file():
+        st.download_button("Télécharger le manuel SAV", MANUAL.read_bytes(), MANUAL.name, "application/pdf")
     example = DEMO / "capture-E17.png"
     if example.is_file():
         st.download_button("Télécharger la capture de test E17", data=example.read_bytes(),
@@ -179,7 +267,7 @@ if parcours == "SAV · Activité MCP":
             st.error(f"Le parcours SAV a échoué. Vérifiez Ollama et le serveur MCP. {error}")
     if response := st.session_state.get("sav_result"):
         st.subheader("Réponse")
-        st.write(response["answer"])
+        st.text(response["answer"])
         st.caption(" → ".join(response["trajectory"]))
         if observation := response.get("observation"):
             with st.expander("Observation de la photo"):
@@ -195,14 +283,55 @@ if parcours == "SAV · Activité MCP":
 
 st.caption("Recherche documentaire · Partie I")
 
+from document_library import import_pdf
+
+with st.expander("Importer un PDF pédagogique"):
+    uploaded = st.file_uploader("PDF (20 Mo, 100 pages maximum)", type=["pdf"], key="public-pdf")
+    if st.button("Indexer le PDF", disabled=uploaded is None):
+        try:
+            with st.spinner("Extraction et indexation des éléments…"):
+                st.session_state["pdf_manifest"] = import_pdf(uploaded.getvalue())
+                st.session_state["pdf_name"] = uploaded.name
+                st.session_state.pop("response", None)
+            st.success("Document prêt.")
+        except Exception as error:
+            st.error(str(error))
+    if st.session_state.get("pdf_manifest") and st.button("Revenir au PDF pédagogique initial"):
+        st.session_state.pop("pdf_manifest", None)
+        st.session_state.pop("pdf_name", None)
+        st.session_state.pop("response", None)
+        st.rerun()
+    if st.session_state.get("pdf_manifest") and st.button("Décrire les figures avec Qwen Vision"):
+        from describe_figures import describe
+        try:
+            with st.spinner("Analyse visuelle et réindexation…"):
+                count = describe(st.session_state["pdf_manifest"], limit=1)
+                load_index.clear()
+                st.session_state.pop("response", None)
+            st.success(f"{count} figure enrichie. Répétez pour les autres figures.")
+        except Exception:
+            st.warning("La description visuelle est indisponible pour le moment.")
+
 try:
-    corpus = load_index()
+    corpus = load_index(st.session_state.get("pdf_manifest", MANIFEST))
 except (FileNotFoundError, ValueError) as error:
     st.error(f"Le corpus local est indisponible. {error}")
     st.code("python rag.py index", language="powershell")
     st.stop()
 
-st.markdown(f"**Document** · {corpus.document_name}")
+st.text(f"Document · {st.session_state.get('pdf_name', corpus.document_name)}")
+if "pdf_manifest" in st.session_state:
+    st.download_button("Télécharger le PDF source", (corpus.manifest.parent / "document.pdf").read_bytes(),
+                       st.session_state["pdf_name"], "application/pdf", on_click="ignore")
+else:
+    from hashlib import sha256
+    source_pdf = MANIFEST.parent.parent / "inputs" / "attention.pdf"
+    if source_pdf.is_file():
+        source_bytes = source_pdf.read_bytes()
+        fingerprint = sha256(source_bytes).hexdigest()[:16]
+        if all(row["document_id"] == fingerprint for row in corpus.records.values()):
+            st.download_button("Télécharger le PDF source", source_bytes, source_pdf.name, "application/pdf",
+                               on_click="ignore")
 with st.form("question", border=True):
     question = st.text_area("Votre question", max_chars=2000,
                             placeholder="Quel score BLEU le Transformer (big) obtient-il en anglais-allemand, d’après le tableau 2 ?")
@@ -222,10 +351,24 @@ if submitted:
 
 if response := st.session_state.get("response"):
     st.subheader("Réponse")
-    st.write(response["answer"])
+    st.text(response["answer"])
     st.caption(f"{response['route']} · {response['model']}")
     sources = response["sources"] or response["retrieved"]
     if sources:
         st.subheader("Sources citées" if response["sources"] else "Éléments retrouvés")
         for source in sources:
             show_source(corpus, source)
+
+with st.expander("Recherche par image"):
+    image = st.file_uploader("Figure à rechercher", type=["png", "jpg", "jpeg", "webp"], key="pdf-image")
+    if st.button("Retrouver des figures similaires", disabled=image is None):
+        from sav import prepare_image
+        try:
+            matches = corpus.search_image(BytesIO(prepare_image(image.getvalue())))
+            if not matches:
+                st.info("Aucune figure indexée dans le document.")
+            for match in matches:
+                st.caption(f"Page {match['page']}")
+                st.image(str(corpus.asset(match)), width=450)
+        except Exception as error:
+            st.warning(str(error))

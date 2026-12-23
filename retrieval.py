@@ -55,7 +55,10 @@ def embedding_passages(record):
             yield "\n".join([intro, *[" | ".join(row) for row in rows[start:start + 4]]])
         return
     if record["type"] == "figure":
-        yield f"{record['text']}\nCLIP : {record['clip_label']}"
+        passage = f"{record['text']}\nCLIP : {record['clip_label']}"
+        if description := record.get("visual_description"):
+            passage += f"\nDescription automatique : {description}"
+        yield passage
         return
     yield from wrap(record["text"], width=780, break_long_words=False, break_on_hyphens=False)
 
@@ -85,7 +88,11 @@ class CorpusIndex:
         if clip_labels is not None:
             config += json.dumps(clip_labels, ensure_ascii=False).encode()
         index_key = sha256(raw + config).hexdigest()[:20]
-        self.directory = self.manifest.parent / "chroma" / index_key
+        self.backend = os.environ.get("MAINTIDOC_VECTOR_BACKEND", "chroma")
+        if self.backend not in ("chroma", "pgvector"):
+            raise ValueError("Base vectorielle inconnue.")
+        self.index_key = index_key
+        self.directory = self.manifest.parent / self.backend / index_key
         self.manifest_path = self.directory / "ready.json"
         self.clip = ClipEncoder(MODELS / "clip", clip_labels)
 
@@ -107,6 +114,14 @@ class CorpusIndex:
         return self.ollama.embed(model=self.embedding_model, input=texts, truncate=True).embeddings
 
     def connect(self, *, create=False):
+        if self.backend == "pgvector":
+            from pgvector_store import PGVectorCollection, initialize
+            if create:
+                initialize()
+                self.directory.mkdir(parents=True, exist_ok=True)
+            self.text = PGVectorCollection(self.index_key, "document-text")
+            self.images = PGVectorCollection(self.index_key, "document-clip")
+            return
         client = chromadb.PersistentClient(path=str(self.directory))
         if create:
             config = {"hnsw": {"space": "cosine", "num_threads": 2}}
@@ -159,6 +174,16 @@ class CorpusIndex:
         for element_id, label in ready["clip_labels"].items():
             self.records[element_id]["clip_label"] = label
         return self
+
+    def search_image(self, image, limit=5):
+        """Recherche des figures proches d'une image avec l'encodeur CLIP."""
+        if not self.images.count():
+            return []
+        vector = self.clip.encode_image(image).tolist()
+        results = self.images.query(query_embeddings=[vector], n_results=min(limit, self.images.count()),
+                                    include=["distances"])
+        return [{**self.records[key], "visual_similarity": round(1 - distance, 4)}
+                for key, distance in zip(results["ids"][0], results["distances"][0])]
 
     def search(self, question, modality="all", limit=3):
         if modality not in KINDS:

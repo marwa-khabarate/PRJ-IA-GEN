@@ -1,0 +1,19 @@
+name: maintidoc-vector
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg17-bookworm
+    environment:
+      POSTGRES_USER: maintidoc
+      POSTGRES_DB: maintidoc
+      POSTGRES_PASSWORD: ${MAINTIDOC_POSTGRES_PASSWORD:?Define the PostgreSQL password}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "maintidoc", "-d", "maintidoc"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  pgdata:
