@@ -99,12 +99,32 @@ def load_weights():
     return weights
 
 
+def lora_rank(question, candidates):
+    import subprocess
+
+    environment = ROOT / "artifacts" / "lora-venv"
+    default_python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python = os.environ.get("MAINTIDOC_LORA_PYTHON", str(default_python))
+    env = {**os.environ, "HF_HOME": os.environ.get("HF_HOME", str(ROOT / "artifacts" / "lora-hf")),
+           "HF_HUB_OFFLINE": "1", "PYTHONUTF8": "1"}
+    completed = subprocess.run([python, str(ROOT / "lora_score_worker.py")],
+                               input=json.dumps(pairs_for(question, candidates), ensure_ascii=False),
+                               encoding="utf-8", capture_output=True, check=True, timeout=40, env=env,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    scores = np.asarray(json.loads(completed.stdout), dtype=float)
+    if scores.shape != (len(candidates),) or not np.isfinite(scores).all():
+        raise ValueError("Scores LoRA invalides.")
+    return [candidates[i] for i in np.argsort(-scores, kind="stable")]
+
+
 def rescore_authorized(question, candidates):
     mode = os.environ.get("MAINTIDOC_RERANKER", "baseline")
-    if mode not in ("baseline", "pretrained", "adapted"):
+    if mode not in ("baseline", "pretrained", "adapted", "lora"):
         raise ValueError("Mode de reranker inconnu.")
     if mode == "baseline" or len(candidates) < 2:
         return candidates
+    if mode == "lora":
+        return lora_rank(question, candidates)
     encoder = production_encoder()
     matrix = features(question, candidates, encoder.score(pairs_for(question, candidates)))
     weights = load_weights() if mode == "adapted" else None
